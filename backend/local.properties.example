@@ -1,0 +1,26 @@
+# Settings for running on your own computer only. Copy to local.properties (git ignores it).
+
+# The password you use to open MySQL Workbench
+DB_PASSWORD=
+DB_USERNAME=root
+DB_URL=jdbc:mysql://localhost:3306/consultastro?createDatabaseIfNotExist=true&allowPublicKeyRetrieval=true&useSSL=false
+
+# Admin login, created on the first start
+OWNER_EMAIL=
+OWNER_PASSWORD=
+
+# Any long random text, 32 characters or more, different from each other
+JWT_SECRET=
+APP_ENCRYPTION_KEY=
+COOKIE_SECURE=false
+
+# Razorpay: Dashboard > Account & Settings > API Keys. Start with test keys (rzp_test_...), then restart the backend
+RAZORPAY_KEY_ID=
+RAZORPAY_KEY_SECRET=
+# Only for an online server: the secret you choose when adding the webhook
+RAZORPAY_WEBHOOK_SECRET=
+
+# Booking emails from Gmail: turn on 2-Step Verification, create an app password at
+# https://myaccount.google.com/apppasswords and paste its 16 letters here, then restart the backend
+EMAIL_USERNAME=
+EMAIL_APP_PASSWORD=
