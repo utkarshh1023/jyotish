@@ -18,6 +18,7 @@ A Vedic astrology site in Hindi and English: free Kundli, dasha and compatibilit
 ```
 backend/     Java 21, Spring Boot 4.1, MySQL 8
 frontend/    React 19, Vite, Tailwind 4, React Three Fiber
+deploy/      runs the whole site on one server, with HTTPS and backups
 docs/        pictures used in this file
 .github/     tests that run on every push to main and every pull request
 ```
@@ -30,7 +31,7 @@ You need Java 21, Node 22 and MySQL 8.
 2. **Frontend**: in `frontend/`, run `npm install` and then `npm run dev`.
 3. Open http://localhost:5173. The dashboard is at `/admin/login`.
 
-More detail: [backend](backend/README.md), [frontend](frontend/README.md), [astrology method](backend/docs/ASTROLOGY.md), [going live](backend/DEPLOYMENT.md).
+More detail: [backend](backend/README.md), [frontend](frontend/README.md), [astrology method](backend/docs/ASTROLOGY.md), [one-server setup](deploy/README.md), [going live](backend/DEPLOYMENT.md).
 
 ## Keys and passwords
 

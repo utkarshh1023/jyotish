@@ -1,0 +1,43 @@
+# Serves the website and passes the API through on the same address, so sign-in cookies stay first-party.
+(api) {
+	reverse_proxy {$API_ADDRESS:api:8080} {
+		header_up X-Client-Ip {remote_host}
+		header_up X-Proxy-Secret {$PROXY_SECRET}
+	}
+}
+
+{$SITE_DOMAIN} {
+	encode zstd gzip
+	header {
+		-Server
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options nosniff
+		X-Frame-Options DENY
+		Referrer-Policy strict-origin-when-cross-origin
+		Permissions-Policy "camera=(), microphone=(), geolocation=()"
+	}
+	request_body {
+		max_size 6MB
+	}
+
+	handle /api/v1/* {
+		import api
+	}
+	handle /sitemap.xml {
+		rewrite * /api/v1/public/sitemap.xml
+		import api
+	}
+	handle /robots.txt {
+		rewrite * /api/v1/public/robots.txt
+		import api
+	}
+	handle {
+		root * {$SITE_ROOT:/srv}
+		@assets path /assets/*
+		header @assets Cache-Control "public, max-age=31536000, immutable"
+		@page not path /assets/*
+		header @page Cache-Control "no-cache"
+		try_files {path} /index.html
+		file_server
+	}
+}
