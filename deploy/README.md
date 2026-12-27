@@ -12,7 +12,9 @@ cd jyotish
 bash deploy/setup.sh
 ```
 
-It asks for the address, the admin account and the optional Razorpay and Gmail keys. Everything secret stays in `deploy/.env` on the server.
+It asks for the address, the admin account and the optional Razorpay and Gmail keys, starts everything, and says whether Razorpay and Gmail accepted the keys. If you already have a filled `deploy/.env` (see `.env.example`), it uses that and asks only for what is missing. Everything secret stays in that file on the server.
+
+**Check a running site**: `bash deploy/smoke.sh https://your-address`
 
 - **Update**: `git pull && bash deploy/setup.sh`
 - **Add a key later**: edit `deploy/.env`, then run `setup.sh` again.
