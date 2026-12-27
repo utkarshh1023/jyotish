@@ -78,9 +78,11 @@ mkdir -p backups
 echo "Building and starting. The first time takes 10 to 20 minutes..."
 sudo docker compose up -d --build
 
+# The API answers a moment before it has created the admin account, so both are waited for.
+owner_ready() { sudo docker compose exec -T db sh -c 'MYSQL_PWD="$MYSQL_PASSWORD" mysql -N -u"$MYSQL_USER" consultastro -e "SELECT COUNT(*) FROM users WHERE role = \"SUPER_ADMIN\""' 2>/dev/null | grep -q '^1'; }
 echo "Waiting for the API..."
 for i in $(seq 1 60); do
-  if sudo docker compose exec -T web wget -qO- http://api:8080/api/v1/public/health 2>/dev/null | grep -q ok; then
+  if sudo docker compose exec -T web wget -qO- http://api:8080/api/v1/public/health 2>/dev/null | grep -q ok && owner_ready; then
     # The admin account exists now; its first password is not needed on the server any more.
     if filled OWNER_PASSWORD; then put OWNER_PASSWORD ""; sudo docker compose up -d api; fi
     . ./.env
