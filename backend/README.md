@@ -6,10 +6,7 @@ JPA is used for accounts and the service catalogue; bookings, payments and repor
 ## Run locally
 Quickest: copy `local.properties.example` to `local.properties`, fill in the MySQL password, and press Run on `ConsultastroBackendApplication`. The database is created for you. Never commit that file.
 
-With Docker:
-1. `cp .env.example .env` and fill it in (`COOKIE_SECURE=false` for http://localhost).
-2. `docker compose up --build`, or start MySQL yourself and run `./mvnw spring-boot:run` with the same variables exported.
-3. Check http://localhost:8080/api/v1/public/health
+With Docker, everything at once: see the [main README](../README.md). Health check: http://localhost:8080/api/v1/public/health
 
 Tests need a MySQL user that may create databases: `TEST_DB_HOST`, `TEST_DB_USER`, `TEST_DB_PASSWORD`, then `./mvnw test`.
 **The tests drop and recreate a database called `astro_test`.**

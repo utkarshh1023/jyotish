@@ -1,0 +1,152 @@
+# Every push to main and every pull request: tests, images, then the real containers started by deploy.sh and put to use.
+name: CI
+on:
+  push: { branches: [main] }
+  pull_request:
+  workflow_dispatch:
+permissions: { contents: read }
+concurrency: { group: "ci-${{ github.ref }}", cancel-in-progress: false }
+
+jobs:
+  frontend:
+    runs-on: ubuntu-latest
+    defaults: { run: { working-directory: frontend } }
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with: { node-version: 22, cache: npm, cache-dependency-path: frontend/package-lock.json }
+      - run: npm ci
+      - run: npm run lint
+      - run: npm test
+      - run: npm run build
+
+  backend:
+    runs-on: ubuntu-latest
+    defaults: { run: { working-directory: backend } }
+    services:
+      mysql:
+        image: mysql:8.0
+        env: { MYSQL_ROOT_PASSWORD: ci_only }
+        ports: ["3306:3306"]
+        options: --health-cmd="mysqladmin ping" --health-interval=5s --health-retries=20
+    env: { TEST_DB_HOST: "localhost:3306", TEST_DB_USER: root, TEST_DB_PASSWORD: ci_only }
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with: { distribution: temurin, java-version: 21, cache: maven, cache-dependency-path: backend/pom.xml }
+      - run: mvn -B verify
+
+  security:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with: { fetch-depth: 0 }
+      - name: No keys or passwords anywhere in the history
+        run: docker run --rm -v "$PWD:/repo:ro" ghcr.io/gitleaks/gitleaks:v8.28.0 git /repo --redact --no-banner --verbose
+      - name: Known weaknesses in the libraries
+        run: docker run --rm -v "$PWD:/repo:ro" ghcr.io/google/osv-scanner:v2.2.2 scan source --config /repo/osv-scanner.toml --lockfile /repo/frontend/package-lock.json --lockfile /repo/backend/pom.xml
+
+  # A bare server without Docker: deploy.sh has to ask first, and then be able to install it.
+  bare-server:
+    runs-on: ubuntu-latest
+    strategy: { fail-fast: false, matrix: { system: ["ubuntu:22.04", "ubuntu:24.04", "debian:12"] } }
+    steps:
+      - uses: actions/checkout@v5
+      - name: Docker is installed only when allowed
+        run: |
+          docker run --rm -v "$PWD:/site:ro" "${{ matrix.system }}" bash -c '
+            cp -r /site /jyotish && cd /jyotish
+            ./deploy.sh < /dev/null; command -v docker && { echo "installed without being asked"; exit 1; }
+            ./deploy.sh --install-docker < /dev/null; docker --version && docker compose version && docker buildx version'
+
+  deployment:
+    strategy: { fail-fast: false, matrix: { machine: [ubuntu-24.04, ubuntu-24.04-arm] } }
+    runs-on: ${{ matrix.machine }}
+    timeout-minutes: 45
+    env: { OWNER_TEST_PASSWORD: "ci-only-${{ github.run_id }}" }
+    steps:
+      - uses: actions/checkout@v5
+      - name: Scripts are sound
+        run: shellcheck -x -S warning ./*.sh scripts/*.sh .github/verify.sh
+      - name: All compose files are valid
+        run: |
+          docker compose -f docker-compose.yml -f docker-compose.dev.yml config -q
+          touch .env
+          SITE_ADDRESS=:80 SITE_URL=http://x PROXY_SECRET=x DB_PASSWORD=x docker compose --env-file /dev/null -f docker-compose.yml -f docker-compose.prod.yml config -q
+      - name: Wrong settings are explained, not started
+        run: |
+          cp .env.example .env
+          if ./deploy.sh > out.txt 2>&1; then cat out.txt; exit 1; fi
+          cat out.txt; grep -q "OWNER_EMAIL needs" out.txt; grep -q "at least 12 characters" out.txt
+      - name: First start, by IP address
+        run: |
+          sed -i "s/^SITE_DOMAIN=.*/SITE_DOMAIN='127.0.0.1'/; s/^OWNER_EMAIL=.*/OWNER_EMAIL='owner@example.com'/; s/^OWNER_PASSWORD=.*/OWNER_PASSWORD='$OWNER_TEST_PASSWORD'/" .env
+          ./deploy.sh
+          grep -q "^OWNER_PASSWORD=''" .env
+          .github/verify.sh "$OWNER_TEST_PASSWORD" http
+      - name: Then with a domain and HTTPS, keeping the data
+        run: |
+          sed -i "s/^SITE_DOMAIN=.*/SITE_DOMAIN='localhost'/" .env
+          ./deploy.sh
+          sleep 60   # the attempts counted by the rate limit start again every minute
+          .github/verify.sh "$OWNER_TEST_PASSWORD" https
+      - name: Data survives removing the containers; a backup can be put back
+        run: |
+          . scripts/lib.sh; find_docker
+          count() { sql consultastro -e "SELECT COUNT(*) FROM users" | tr -d '\r'; }
+          before=$(count); docker compose down; ./deploy.sh; test "$(count)" = "$before"
+          ./backup.sh; file=$(ls -1t backups/consultastro-manual-*.sql.gz | head -n 1)
+          sql consultastro -e "DELETE FROM login_history; UPDATE users SET full_name = 'Damaged'"
+          ./restore.sh "$file" --yes
+          test "$(count)" = "$before"; test "$(sql consultastro -e "SELECT COUNT(*) FROM users WHERE full_name = 'Damaged'" | tr -d '\r')" = 0
+          head -c 300 "$file" > backups/broken.sql.gz
+          if ./restore.sh backups/broken.sql.gz --yes; then echo "a damaged backup was accepted"; exit 1; fi
+          crontab -l | grep backup.sh
+      - name: Stopping lets requests finish
+        run: |
+          docker compose stop api; docker compose logs api | grep "Graceful shutdown complete"; docker compose start api
+      - name: update.sh, and the way back from a broken version
+        run: |
+          ./update.sh --no-pull
+          echo "server.port=broken" >> backend/src/main/resources/application-prod.properties
+          if ./update.sh --no-pull; then echo "a broken version was reported as working"; exit 1; fi
+          ./healthcheck.sh
+      - name: The smallest memory profile starts and answers
+        run: |
+          git checkout -- backend; docker stats --no-stream
+          sed -i "s/^MEMORY_PROFILE=.*/MEMORY_PROFILE='1gb'/" .env
+          ./deploy.sh; seq 600 | xargs -P 20 -I{} curl -sk -o /dev/null https://localhost/api/v1/services
+          docker stats --no-stream; docker images | grep jyotish
+          test "$(docker inspect -f '{{.State.OOMKilled}} {{.RestartCount}}' $(docker compose ps -q api))" = "false 0"
+      - name: The setup for your own computer starts too
+        run: |
+          docker compose down
+          docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build
+          for i in $(seq 1 60); do curl -s http://localhost:5173/api/v1/public/health | grep -q ok && break; sleep 5; done
+          curl -s http://localhost:5173/ | grep -q 'id="root"'; curl -s http://localhost:5173/api/v1/services | grep -q '"id"'; echo works
+      - if: failure()
+        run: docker compose ps -a; docker compose logs --tail 60
+
+  # Optional: runs ./update.sh on your server. Switched on by the repository variable VPS_DEPLOY = true (DEPLOYMENT.md).
+  server:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.VPS_DEPLOY == 'true'
+    needs: [frontend, backend, security, bare-server, deployment]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    environment: production
+    concurrency: { group: production, cancel-in-progress: false }
+    steps:
+      - name: Update the server
+        env:
+          HOST: ${{ secrets.VPS_HOST }}
+          SSH_USER: ${{ secrets.VPS_USER }}
+          SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.VPS_KNOWN_HOSTS }}
+          DIR: ${{ vars.VPS_PATH || 'jyotish' }}
+        run: |
+          for name in HOST SSH_USER SSH_KEY KNOWN_HOSTS; do [ -n "${!name}" ] || { echo "The secret for $name is missing."; exit 1; }; done
+          umask 077; mkdir -p ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/key; printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+          ssh -i ~/.ssh/key -o BatchMode=yes -o StrictHostKeyChecking=yes -o ServerAliveInterval=30 "$SSH_USER@$HOST" "cd '$DIR' && ./update.sh"
+      - if: always()
+        run: rm -f ~/.ssh/key

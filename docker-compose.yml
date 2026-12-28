@@ -1,0 +1,47 @@
+# The three parts every installation has. A second file says how they are run:
+#   docker-compose.prod.yml  on a server, chosen by ./deploy.sh
+#   docker-compose.dev.yml   on your own computer
+name: jyotish
+
+services:
+  db:
+    image: mysql:8.0
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_0900_ai_ci
+      - --innodb-buffer-pool-size=${DB_BUFFER:-256M}
+      - --max-connections=60
+      - --performance-schema=OFF
+    environment:
+      MYSQL_DATABASE: consultastro
+      MYSQL_USER: consultastro
+      MYSQL_PASSWORD: ${DB_PASSWORD:-}
+      MYSQL_RANDOM_ROOT_PASSWORD: "yes"
+    volumes: [db:/var/lib/mysql]
+    networks: [data]
+    healthcheck:
+      test: ["CMD-SHELL", 'MYSQL_PWD="$$MYSQL_PASSWORD" mysqladmin ping -h 127.0.0.1 -u"$$MYSQL_USER"']
+      interval: 5s
+      timeout: 5s
+      retries: 60
+
+  api:
+    build: { context: ., dockerfile: Dockerfile.backend }
+    image: jyotish-api:latest
+    environment:
+      DB_URL: jdbc:mysql://db:3306/consultastro?allowPublicKeyRetrieval=true
+      DB_USERNAME: consultastro
+      DB_PASSWORD: ${DB_PASSWORD:-}
+    networks: [front, data]
+    depends_on:
+      db: { condition: service_healthy }
+
+  web:
+    networks: [front]
+
+networks:
+  front:
+  data: { internal: true }
+
+volumes:
+  db:

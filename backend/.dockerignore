@@ -1,9 +1,0 @@
-target/
-.idea/
-.git/
-.gitignore
-*.iml
-.mvn/wrapper/maven-wrapper.jar
-README.md
-local.properties
-.env

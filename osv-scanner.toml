@@ -1,0 +1,4 @@
+[[IgnoredVulns]]
+id = "GHSA-j78m-9g88-c867"
+ignoreUntil = 2027-03-31
+reason = "jjwt has no fixed release yet. It concerns encrypted tokens; ours are signed only, and EncryptedTokenTest proves the others are refused unopened."
