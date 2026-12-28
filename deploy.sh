@@ -1,17 +1,34 @@
 #!/bin/bash
-# Builds and starts the whole site, or brings a running one up to date with the files here. Safe to run again at any time.
+# Builds and starts the whole site, or brings a running one up to date with the files here. The same on every provider.
+# Safe to run again at any time: data is never removed or overwritten.
+#   ./deploy.sh                    asks before installing Docker, if it is missing
+#   ./deploy.sh --install-docker   installs it without asking
 set -euo pipefail
 cd "$(dirname "$0")"
 . scripts/lib.sh
 
 step "1. This server"
-if ! command -v docker >/dev/null || ! docker compose version >/dev/null 2>&1; then
-  command -v apt-get >/dev/null || die "Docker with Compose is not installed." "Install it from https://docs.docker.com/engine/install/ and run ./deploy.sh again."
-  echo "  Installing Docker..."
-  "${SUDO[@]}" apt-get update -qq
-  if command -v docker >/dev/null && dpkg -s docker-ce >/dev/null 2>&1; then "${SUDO[@]}" apt-get install -y -qq docker-compose-plugin docker-buildx-plugin
-  else "${SUDO[@]}" apt-get install -y -qq docker.io docker-compose-v2 docker-buildx; fi >/dev/null || die "Docker could not be installed." "Follow https://docs.docker.com/engine/install/ubuntu/ and run ./deploy.sh again."
+os=unknown; name="an unknown system"
+if [ -r /etc/os-release ]; then os=$(. /etc/os-release; echo "${ID:-} ${ID_LIKE:-}"); name=$(. /etc/os-release; echo "${PRETTY_NAME:-$ID}"); fi
+[ "$(uname -s)" = Linux ] || die "This script is for a Linux server; this is $(uname -s)." "On your own computer use docker-compose.dev.yml (see README.md)."
+case "$(uname -m)" in x86_64|aarch64|arm64) ;; *) die "$(uname -m) processors are not supported. The site needs a 64-bit Intel, AMD or Arm server.";; esac
+ok "$name, $(uname -m)"
+install_docker() {
+  case " $os " in *" ubuntu "*|*" debian "*) ;; *) die "Docker can only be installed automatically on Ubuntu and Debian." "Follow https://docs.docker.com/engine/install/ and run ./deploy.sh again.";; esac
+  echo "  Installing Docker from Docker's own repository..."
+  local distro=debian; case " $os " in *" ubuntu "*) distro=ubuntu;; esac
+  "${SUDO[@]}" apt-get update -qq && "${SUDO[@]}" apt-get install -y -qq ca-certificates curl >/dev/null
+  "${SUDO[@]}" install -m 0755 -d /etc/apt/keyrings
+  "${SUDO[@]}" curl -fsSL "https://download.docker.com/linux/$distro/gpg" -o /etc/apt/keyrings/docker.asc
+  "${SUDO[@]}" chmod a+r /etc/apt/keyrings/docker.asc
+  echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/$distro $(. /etc/os-release; echo "${UBUNTU_CODENAME:-$VERSION_CODENAME}") stable" | "${SUDO[@]}" tee /etc/apt/sources.list.d/docker.list >/dev/null
+  "${SUDO[@]}" apt-get update -qq && "${SUDO[@]}" apt-get install -y -qq docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin >/dev/null
+}
+if ! command -v docker >/dev/null; then
+  answer=n; if [ "${1:-}" = --install-docker ]; then answer=y; elif [ -t 0 ]; then read -rp "  Docker is not installed. Install it now? [y/N] " answer; fi
+  case "$answer" in [yY]*) install_docker || die "Docker could not be installed. The reason is above.";; *) die "Docker is needed." "Allow it: ./deploy.sh --install-docker    Or by hand: https://docs.docker.com/engine/install/";; esac
 fi
+docker compose version >/dev/null 2>&1 || die "Docker is here, but without Compose version 2." "Ubuntu's own Docker: sudo apt install docker-compose-v2 docker-buildx    Docker's repository: sudo apt install docker-compose-plugin docker-buildx-plugin"
 for tool in curl openssl; do command -v $tool >/dev/null || "${SUDO[@]}" apt-get install -y -qq $tool >/dev/null; done
 find_docker
 "${DOCKER[@]}" info >/dev/null 2>&1 || "${SUDO[@]}" systemctl start docker || true
@@ -19,7 +36,7 @@ find_docker
 ok "Docker $("${DOCKER[@]}" version -f '{{.Server.Version}}'), Compose $(dc version --short)"
 free_gb=$(df -Pk . | awk 'NR==2{print int($4/1048576)}'); ram_mb=$(awk '/MemTotal/{m=$2} /SwapTotal/{s=$2} END{print int((m+s)/1024)}' /proc/meminfo)
 [ "$free_gb" -ge 4 ] || die "Only $free_gb GB of disk space is free, and building needs about 4 GB." "See what uses it: docker system df    Remove unused images: docker image prune -a"
-if [ "$ram_mb" -lt 3500 ]; then warn "$ram_mb MB of memory and swap. Building may run out below 4 GB; README-DEPLOYMENT.md shows how to add swap."; else ok "$free_gb GB disk free, $ram_mb MB memory"; fi
+ok "$free_gb GB disk free, $ram_mb MB memory with swap"
 
 step "2. Settings"
 # The setup before this one kept its settings in deploy/.env.
@@ -35,6 +52,7 @@ if [ ! -f .env ]; then
   case "$v" in *\'*) die "Please choose a password without the ' character.";; esac
   put OWNER_PASSWORD "$v"
 fi
+put COMPOSE_FILE docker-compose.yml:docker-compose.prod.yml
 chmod 600 .env; sed -i 's/\r$//' .env
 
 domain=$(get SITE_DOMAIN | tr '[:upper:]' '[:lower:]'); domain=${domain#http://}; domain=${domain#https://}; domain=${domain%%/*}
@@ -76,8 +94,23 @@ else
   fi
 fi
 put WWW_ADDRESS "$www"
+
+# How much memory each part may use. The rest is for the system and for building.
+profile=$(get MEMORY_PROFILE); ram=$(awk '/MemTotal/{print int($2/1024)}' /proc/meminfo)
+if [ -z "$profile" ] || [ "$profile" = auto ]; then if [ "$ram" -lt 1500 ]; then profile=1gb; elif [ "$ram" -lt 3000 ]; then profile=2gb; elif [ "$ram" -lt 6500 ]; then profile=4gb; else profile=8gb; fi; fi
+case "$profile" in
+  1gb) limits=(480m 420m 64M);;
+  2gb) limits=(700m 600m 128M);;
+  4gb) limits=(1100m 900m 256M);;
+  8gb) limits=(2g 2g 1G);;
+  *) die "MEMORY_PROFILE '$profile' is unknown. Use auto, 1gb, 2gb, 4gb or 8gb.";;
+esac
+put API_MEMORY "${limits[0]}"; put DB_MEMORY "${limits[1]}"; put DB_BUFFER "${limits[2]}"
+ok "memory profile $profile: API ${limits[0]}, database ${limits[1]}"
+if [ "$ram_mb" -lt 3000 ]; then warn "Memory and swap together are $ram_mb MB, and building needs about 3000. If it stops with 'Killed', add swap (DEPLOYMENT.md)."; fi
+[ "$profile" != 1gb ] || warn "1 GB is the bare minimum: good for a trial or a few visitors, not for a busy site."
 ok "settings are complete"
-dc config -q || die "docker-compose.yml and .env do not fit together. The message is above."
+dc config -q || die "The compose files and .env do not fit together. The message is above."
 
 if [ "$(state caddy)" = missing ]; then
   busy=$("${SUDO[@]}" ss -ltnpH '( sport = :80 or sport = :443 )' 2>/dev/null || true)
@@ -88,7 +121,7 @@ if command -v ufw >/dev/null && "${SUDO[@]}" ufw status 2>/dev/null | contains "
 step "3. Building (10 to 20 minutes the first time, less afterwards)"
 # One after the other: a small server has no memory for two builds at once.
 for service in api web caddy; do
-  if ! dc build -q $service; then die "Building '$service' failed. The reason is above." "A running site was not touched. If the build was killed, the server ran out of memory: add swap (README-DEPLOYMENT.md)." "If a download failed, run ./deploy.sh again."; fi
+  if ! dc build -q $service; then die "Building '$service' failed. The reason is above." "A running site was not touched. If the build was killed, the server ran out of memory: add swap (DEPLOYMENT.md)." "If a download failed, run ./deploy.sh again."; fi
   ok "$service"
 done
 
@@ -130,6 +163,8 @@ else warn "cron is not installed, so there is no nightly backup. Run ./backup.sh
 "${DOCKER[@]}" image prune -f --filter label=app=jyotish >/dev/null 2>&1 || true
 
 step "Ready"
+dc ps --format "table {{.Service}}\t{{.Status}}" | sed 's/^/  /'
+echo
 echo "  Website   $url"
 echo "  Admin     $url/admin/login   ($owner)"
 echo "  Update    ./update.sh"

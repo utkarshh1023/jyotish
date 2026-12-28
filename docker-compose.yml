@@ -1,75 +1,21 @@
-# The whole site on one server. Start it with ./deploy.sh, which prepares .env and checks the result.
+# The three parts every installation has. A second file says how they are run:
+#   docker-compose.prod.yml  on a server, chosen by ./deploy.sh
+#   docker-compose.dev.yml   on your own computer
 name: jyotish
 
-x-logging: &logging
-  driver: json-file
-  options: { max-size: 10m, max-file: "5" }
-
 services:
-  # The only public door: HTTPS certificates, security headers, and the split between website and API.
-  caddy:
-    build: ./caddy
-    image: jyotish-caddy:latest
-    restart: unless-stopped
-    environment:
-      SITE_ADDRESS: ${SITE_ADDRESS:?run ./deploy.sh}
-      SITE_URL: ${SITE_URL:?run ./deploy.sh}
-      WWW_ADDRESS: ${WWW_ADDRESS:-http://www.invalid}
-      PROXY_SECRET: ${PROXY_SECRET:?run ./deploy.sh}
-    ports: ["80:80", "443:443", "443:443/udp"]
-    volumes: [caddy_data:/data, caddy_config:/config]
-    networks: [front]
-    depends_on:
-      web: { condition: service_healthy }
-    security_opt: ["no-new-privileges:true"]
-    cap_drop: [ALL]
-    mem_limit: 192m
-    logging: *logging
-
-  # The built React files.
-  web:
-    build: { context: ., dockerfile: frontend/Dockerfile }
-    image: jyotish-web:latest
-    restart: unless-stopped
-    networks: [front]
-    read_only: true
-    tmpfs: [/tmp]
-    security_opt: ["no-new-privileges:true"]
-    cap_drop: [ALL]
-    mem_limit: 96m
-    logging: *logging
-
-  api:
-    build: ./backend
-    image: jyotish-api:latest
-    restart: unless-stopped
-    env_file: .env
-    environment:
-      SPRING_PROFILES_ACTIVE: prod
-      DB_URL: jdbc:mysql://db:3306/consultastro?allowPublicKeyRetrieval=true
-      DB_USERNAME: consultastro
-      CORS_ORIGINS: ${SITE_URL}
-      JAVA_OPTS: -XX:MaxRAMPercentage=60 -XX:+UseSerialGC -XX:+ExitOnOutOfMemoryError
-    networks: [front, data]
-    depends_on:
-      db: { condition: service_healthy }
-    read_only: true
-    tmpfs: [/tmp]
-    security_opt: ["no-new-privileges:true"]
-    cap_drop: [ALL]
-    stop_grace_period: 30s
-    mem_limit: 1100m
-    logging: *logging
-
-  # Reachable only from the API: no published port, and its network has no way out.
   db:
     image: mysql:8.0
-    restart: unless-stopped
-    command: --character-set-server=utf8mb4 --collation-server=utf8mb4_0900_ai_ci --innodb-buffer-pool-size=384M --max-connections=60 --performance-schema=OFF
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_0900_ai_ci
+      - --innodb-buffer-pool-size=${DB_BUFFER:-256M}
+      - --max-connections=60
+      - --performance-schema=OFF
     environment:
       MYSQL_DATABASE: consultastro
       MYSQL_USER: consultastro
-      MYSQL_PASSWORD: ${DB_PASSWORD:?run ./deploy.sh}
+      MYSQL_PASSWORD: ${DB_PASSWORD:-}
       MYSQL_RANDOM_ROOT_PASSWORD: "yes"
     volumes: [db:/var/lib/mysql]
     networks: [data]
@@ -77,11 +23,21 @@ services:
       test: ["CMD-SHELL", 'MYSQL_PWD="$$MYSQL_PASSWORD" mysqladmin ping -h 127.0.0.1 -u"$$MYSQL_USER"']
       interval: 5s
       timeout: 5s
-      retries: 40
-    security_opt: ["no-new-privileges:true"]
-    stop_grace_period: 60s
-    mem_limit: 1g
-    logging: *logging
+      retries: 60
+
+  api:
+    build: { context: ., dockerfile: Dockerfile.backend }
+    image: jyotish-api:latest
+    environment:
+      DB_URL: jdbc:mysql://db:3306/consultastro?allowPublicKeyRetrieval=true
+      DB_USERNAME: consultastro
+      DB_PASSWORD: ${DB_PASSWORD:-}
+    networks: [front, data]
+    depends_on:
+      db: { condition: service_healthy }
+
+  web:
+    networks: [front]
 
 networks:
   front:
@@ -89,5 +45,3 @@ networks:
 
 volumes:
   db:
-  caddy_data:
-  caddy_config:

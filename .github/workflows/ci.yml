@@ -36,6 +36,16 @@ jobs:
         with: { distribution: temurin, java-version: 21, cache: maven, cache-dependency-path: backend/pom.xml }
       - run: mvn -B verify
 
+  security:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with: { fetch-depth: 0 }
+      - name: No keys or passwords anywhere in the history
+        run: docker run --rm -v "$PWD:/repo:ro" ghcr.io/gitleaks/gitleaks:v8.28.0 git /repo --redact --no-banner --verbose
+      - name: Known weaknesses in the libraries
+        run: docker run --rm -v "$PWD:/repo:ro" ghcr.io/google/osv-scanner:v2.2.2 scan source --lockfile /repo/frontend/package-lock.json --lockfile /repo/backend/pom.xml
+
   deployment:
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -44,6 +54,11 @@ jobs:
       - uses: actions/checkout@v5
       - name: Scripts are sound
         run: shellcheck -x -S warning ./*.sh scripts/*.sh .github/verify.sh
+      - name: All compose files are valid
+        run: |
+          docker compose -f docker-compose.yml -f docker-compose.dev.yml config -q
+          touch .env
+          SITE_ADDRESS=:80 SITE_URL=http://x PROXY_SECRET=x DB_PASSWORD=x docker compose --env-file /dev/null -f docker-compose.yml -f docker-compose.prod.yml config -q
       - name: Wrong settings are explained, not started
         run: |
           cp .env.example .env
@@ -82,15 +97,26 @@ jobs:
           echo "server.port=broken" >> backend/src/main/resources/application-prod.properties
           if ./update.sh --no-pull; then echo "a broken version was reported as working"; exit 1; fi
           ./healthcheck.sh
-      - name: Memory in use
-        run: docker stats --no-stream; docker images | grep jyotish
+      - name: The smallest memory profile starts and answers
+        run: |
+          git checkout -- backend; docker stats --no-stream
+          sed -i "s/^MEMORY_PROFILE=.*/MEMORY_PROFILE='1gb'/" .env
+          ./deploy.sh; seq 600 | xargs -P 20 -I{} curl -sk -o /dev/null https://localhost/api/v1/services
+          docker stats --no-stream; docker images | grep jyotish
+          test "$(docker inspect -f '{{.State.OOMKilled}} {{.RestartCount}}' $(docker compose ps -q api))" = "false 0"
+      - name: The setup for your own computer starts too
+        run: |
+          docker compose down
+          docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build
+          for i in $(seq 1 60); do curl -s http://localhost:5173/api/v1/public/health | grep -q ok && break; sleep 5; done
+          curl -s http://localhost:5173/ | grep -q 'id="root"'; curl -s http://localhost:5173/api/v1/services | grep -q '"id"'; echo works
       - if: failure()
         run: docker compose ps -a; docker compose logs --tail 60
 
-  # Optional: runs ./update.sh on your server. Switched on by the repository variable VPS_DEPLOY = true (README-DEPLOYMENT.md).
+  # Optional: runs ./update.sh on your server. Switched on by the repository variable VPS_DEPLOY = true (DEPLOYMENT.md).
   server:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.VPS_DEPLOY == 'true'
-    needs: [frontend, backend, deployment]
+    needs: [frontend, backend, security, deployment]
     runs-on: ubuntu-latest
     timeout-minutes: 45
     environment: production

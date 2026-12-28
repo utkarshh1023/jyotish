@@ -1,0 +1,60 @@
+# On a server: HTTPS in front, locked-down containers, automatic restart, memory limits from .env.
+x-server: &server
+  restart: unless-stopped
+  security_opt: ["no-new-privileges:true"]
+  logging:
+    driver: json-file
+    options: { max-size: 10m, max-file: "5" }
+
+services:
+  # The only public door: certificates, security headers, and the split between website and API.
+  caddy:
+    <<: *server
+    build: { context: ., dockerfile: Dockerfile.caddy }
+    image: jyotish-caddy:latest
+    environment:
+      SITE_ADDRESS: ${SITE_ADDRESS:?is empty. Run ./deploy.sh}
+      SITE_URL: ${SITE_URL:?is empty. Run ./deploy.sh}
+      WWW_ADDRESS: ${WWW_ADDRESS:-http://www.invalid}
+      PROXY_SECRET: ${PROXY_SECRET:?is empty. Run ./deploy.sh}
+    ports: ["80:80", "443:443", "443:443/udp"]
+    volumes: [caddy_data:/data, caddy_config:/config]
+    networks: [front]
+    depends_on:
+      web: { condition: service_healthy }
+    cap_drop: [ALL]
+    mem_limit: 160m
+
+  # Nginx with the built React files.
+  web:
+    <<: *server
+    build: { context: ., dockerfile: Dockerfile.frontend }
+    image: jyotish-web:latest
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    mem_limit: 64m
+
+  api:
+    <<: *server
+    env_file: .env
+    environment:
+      SPRING_PROFILES_ACTIVE: prod
+      CORS_ORIGINS: ${SITE_URL}
+      JAVA_OPTS: ${JAVA_OPTS:--XX:MaxRAMPercentage=60 -XX:+UseSerialGC -XX:+ExitOnOutOfMemoryError}
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    stop_grace_period: 30s
+    mem_limit: ${API_MEMORY:-1100m}
+
+  # No published port, and its network has no way out.
+  db:
+    <<: *server
+    environment: { MYSQL_PASSWORD: "${DB_PASSWORD:?is empty. Run ./deploy.sh}" }
+    stop_grace_period: 60s
+    mem_limit: ${DB_MEMORY:-900m}
+
+volumes:
+  caddy_data:
+  caddy_config:

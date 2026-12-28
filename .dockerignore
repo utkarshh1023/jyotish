@@ -1,10 +1,14 @@
-# Only what the website image needs. The API is built from backend/, which has its own list.
+# Only what the images are built from. Settings and secrets never enter an image.
 **
 !frontend
+!backend/pom.xml
+!backend/src
 !nginx
+!Caddyfile
 frontend/node_modules
 frontend/dist
 frontend/e2e
 **/.env
 **/.env.*
+**/local.properties
 **/*.log

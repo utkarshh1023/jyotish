@@ -1,7 +1,7 @@
 #!/bin/bash
 # Copies the database, uploaded pictures included, into backups/. Nothing that exists is ever overwritten.
 #   ./backup.sh         a copy that stays until you delete it
-#   ./backup.sh --auto  the nightly one; the newest 14 of these are kept
+#   ./backup.sh --auto  the nightly one; only the newest are kept, BACKUP_KEEP in .env says how many
 set -euo pipefail
 cd "$(dirname "$0")"
 . scripts/lib.sh
@@ -18,4 +18,5 @@ dc exec -T db sh -c 'MYSQL_PWD="$MYSQL_PASSWORD" exec mysqldump -u"$MYSQL_USER" 
 gunzip -c "$file.part" | tail -n 1 | contains "Dump completed" || die "The copy is incomplete and was thrown away." "Is the disk full? df -h"
 mv -n "$file.part" "$file"
 ok "$file ($(du -h "$file" | cut -f1))"
-if [ $kind = auto ]; then find backups -name 'consultastro-auto-*.sql.gz' | sort -r | tail -n +15 | xargs -r rm --; fi
+keep=$(get BACKUP_KEEP); [[ "$keep" =~ ^[1-9][0-9]*$ ]] || keep=14
+if [ $kind = auto ]; then find backups -name 'consultastro-auto-*.sql.gz' | sort -r | tail -n +$((keep + 1)) | xargs -r rm --; fi

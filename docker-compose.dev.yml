@@ -1,0 +1,39 @@
+# On your own computer, with nothing but Docker installed:
+#   docker compose -f docker-compose.yml -f docker-compose.dev.yml up --build
+# Website http://localhost:5173 (changes in frontend/ show at once), API http://localhost:8080, MySQL on port 3307.
+# Every value below is for this computer only, and every port answers only to this computer.
+name: jyotish-dev
+
+services:
+  db:
+    environment: { MYSQL_PASSWORD: local-only }
+    ports: ["127.0.0.1:3307:3306"]
+    networks: [data, front]
+
+  api:
+    environment:
+      DB_PASSWORD: local-only
+      JWT_SECRET: local-only-local-only-local-only-local-only
+      APP_ENCRYPTION_KEY: local-only-local-only-local-only-local-only
+      OWNER_EMAIL: owner@example.com
+      OWNER_PASSWORD: local-owner-password
+      SITE_URL: http://localhost:5173
+      CORS_ORIGINS: http://localhost:5173
+      COOKIE_SECURE: "false"
+      RAZORPAY_KEY_ID: ${RAZORPAY_KEY_ID:-}
+      RAZORPAY_KEY_SECRET: ${RAZORPAY_KEY_SECRET:-}
+      EMAIL_USERNAME: ${EMAIL_USERNAME:-}
+      EMAIL_APP_PASSWORD: ${EMAIL_APP_PASSWORD:-}
+    ports: ["127.0.0.1:8080:8080"]
+
+  web:
+    image: node:22-alpine
+    working_dir: /app
+    command: sh -c "npm ci --no-audit --no-fund && npx vite --host 0.0.0.0"
+    environment: { BACKEND_URL: "http://api:8080" }
+    volumes: ["./frontend:/app", "node_modules:/app/node_modules"]
+    ports: ["127.0.0.1:5173:5173"]
+    depends_on: [api]
+
+volumes:
+  node_modules:
