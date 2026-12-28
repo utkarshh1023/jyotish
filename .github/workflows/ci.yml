@@ -44,10 +44,24 @@ jobs:
       - name: No keys or passwords anywhere in the history
         run: docker run --rm -v "$PWD:/repo:ro" ghcr.io/gitleaks/gitleaks:v8.28.0 git /repo --redact --no-banner --verbose
       - name: Known weaknesses in the libraries
-        run: docker run --rm -v "$PWD:/repo:ro" ghcr.io/google/osv-scanner:v2.2.2 scan source --lockfile /repo/frontend/package-lock.json --lockfile /repo/backend/pom.xml
+        run: docker run --rm -v "$PWD:/repo:ro" ghcr.io/google/osv-scanner:v2.2.2 scan source --config /repo/osv-scanner.toml --lockfile /repo/frontend/package-lock.json --lockfile /repo/backend/pom.xml
+
+  # A bare server without Docker: deploy.sh has to ask first, and then be able to install it.
+  bare-server:
+    runs-on: ubuntu-latest
+    strategy: { fail-fast: false, matrix: { system: ["ubuntu:22.04", "ubuntu:24.04", "debian:12"] } }
+    steps:
+      - uses: actions/checkout@v5
+      - name: Docker is installed only when allowed
+        run: |
+          docker run --rm -v "$PWD:/site:ro" "${{ matrix.system }}" bash -c '
+            cp -r /site /jyotish && cd /jyotish
+            ./deploy.sh < /dev/null; command -v docker && { echo "installed without being asked"; exit 1; }
+            ./deploy.sh --install-docker < /dev/null; docker --version && docker compose version && docker buildx version'
 
   deployment:
-    runs-on: ubuntu-latest
+    strategy: { fail-fast: false, matrix: { machine: [ubuntu-24.04, ubuntu-24.04-arm] } }
+    runs-on: ${{ matrix.machine }}
     timeout-minutes: 45
     env: { OWNER_TEST_PASSWORD: "ci-only-${{ github.run_id }}" }
     steps:
@@ -116,7 +130,7 @@ jobs:
   # Optional: runs ./update.sh on your server. Switched on by the repository variable VPS_DEPLOY = true (DEPLOYMENT.md).
   server:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.VPS_DEPLOY == 'true'
-    needs: [frontend, backend, security, deployment]
+    needs: [frontend, backend, security, bare-server, deployment]
     runs-on: ubuntu-latest
     timeout-minutes: 45
     environment: production
