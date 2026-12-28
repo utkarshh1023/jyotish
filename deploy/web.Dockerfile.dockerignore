@@ -1,7 +1,0 @@
-**
-!frontend
-!deploy/Caddyfile
-frontend/node_modules
-frontend/dist
-**/.env
-**/.env.*

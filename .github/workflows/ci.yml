@@ -1,0 +1,112 @@
+# Every push to main and every pull request: tests, images, then the real containers started by deploy.sh and put to use.
+name: CI
+on:
+  push: { branches: [main] }
+  pull_request:
+  workflow_dispatch:
+permissions: { contents: read }
+concurrency: { group: "ci-${{ github.ref }}", cancel-in-progress: false }
+
+jobs:
+  frontend:
+    runs-on: ubuntu-latest
+    defaults: { run: { working-directory: frontend } }
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with: { node-version: 22, cache: npm, cache-dependency-path: frontend/package-lock.json }
+      - run: npm ci
+      - run: npm run lint
+      - run: npm test
+      - run: npm run build
+
+  backend:
+    runs-on: ubuntu-latest
+    defaults: { run: { working-directory: backend } }
+    services:
+      mysql:
+        image: mysql:8.0
+        env: { MYSQL_ROOT_PASSWORD: ci_only }
+        ports: ["3306:3306"]
+        options: --health-cmd="mysqladmin ping" --health-interval=5s --health-retries=20
+    env: { TEST_DB_HOST: "localhost:3306", TEST_DB_USER: root, TEST_DB_PASSWORD: ci_only }
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with: { distribution: temurin, java-version: 21, cache: maven, cache-dependency-path: backend/pom.xml }
+      - run: mvn -B verify
+
+  deployment:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env: { OWNER_TEST_PASSWORD: "ci-only-${{ github.run_id }}" }
+    steps:
+      - uses: actions/checkout@v5
+      - name: Scripts are sound
+        run: shellcheck -x -S warning ./*.sh scripts/*.sh .github/verify.sh
+      - name: Wrong settings are explained, not started
+        run: |
+          cp .env.example .env
+          if ./deploy.sh > out.txt 2>&1; then cat out.txt; exit 1; fi
+          cat out.txt; grep -q "OWNER_EMAIL needs" out.txt; grep -q "at least 12 characters" out.txt
+      - name: First start, by IP address
+        run: |
+          sed -i "s/^SITE_DOMAIN=.*/SITE_DOMAIN='127.0.0.1'/; s/^OWNER_EMAIL=.*/OWNER_EMAIL='owner@example.com'/; s/^OWNER_PASSWORD=.*/OWNER_PASSWORD='$OWNER_TEST_PASSWORD'/" .env
+          ./deploy.sh
+          grep -q "^OWNER_PASSWORD=''" .env
+          .github/verify.sh "$OWNER_TEST_PASSWORD" http
+      - name: Then with a domain and HTTPS, keeping the data
+        run: |
+          sed -i "s/^SITE_DOMAIN=.*/SITE_DOMAIN='localhost'/" .env
+          ./deploy.sh
+          sleep 60   # the attempts counted by the rate limit start again every minute
+          .github/verify.sh "$OWNER_TEST_PASSWORD" https
+      - name: Data survives removing the containers; a backup can be put back
+        run: |
+          . scripts/lib.sh; find_docker
+          count() { sql consultastro -e "SELECT COUNT(*) FROM users" | tr -d '\r'; }
+          before=$(count); docker compose down; ./deploy.sh; test "$(count)" = "$before"
+          ./backup.sh; file=$(ls -1t backups/consultastro-manual-*.sql.gz | head -n 1)
+          sql consultastro -e "DELETE FROM login_history; UPDATE users SET full_name = 'Damaged'"
+          ./restore.sh "$file" --yes
+          test "$(count)" = "$before"; test "$(sql consultastro -e "SELECT COUNT(*) FROM users WHERE full_name = 'Damaged'" | tr -d '\r')" = 0
+          head -c 300 "$file" > backups/broken.sql.gz
+          if ./restore.sh backups/broken.sql.gz --yes; then echo "a damaged backup was accepted"; exit 1; fi
+          crontab -l | grep backup.sh
+      - name: Stopping lets requests finish
+        run: |
+          docker compose stop api; docker compose logs api | grep "Graceful shutdown complete"; docker compose start api
+      - name: update.sh, and the way back from a broken version
+        run: |
+          ./update.sh --no-pull
+          echo "server.port=broken" >> backend/src/main/resources/application-prod.properties
+          if ./update.sh --no-pull; then echo "a broken version was reported as working"; exit 1; fi
+          ./healthcheck.sh
+      - name: Memory in use
+        run: docker stats --no-stream; docker images | grep jyotish
+      - if: failure()
+        run: docker compose ps -a; docker compose logs --tail 60
+
+  # Optional: runs ./update.sh on your server. Switched on by the repository variable VPS_DEPLOY = true (README-DEPLOYMENT.md).
+  server:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.VPS_DEPLOY == 'true'
+    needs: [frontend, backend, deployment]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    environment: production
+    concurrency: { group: production, cancel-in-progress: false }
+    steps:
+      - name: Update the server
+        env:
+          HOST: ${{ secrets.VPS_HOST }}
+          SSH_USER: ${{ secrets.VPS_USER }}
+          SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.VPS_KNOWN_HOSTS }}
+          DIR: ${{ vars.VPS_PATH || 'jyotish' }}
+        run: |
+          for name in HOST SSH_USER SSH_KEY KNOWN_HOSTS; do [ -n "${!name}" ] || { echo "The secret for $name is missing."; exit 1; }; done
+          umask 077; mkdir -p ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/key; printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+          ssh -i ~/.ssh/key -o BatchMode=yes -o StrictHostKeyChecking=yes -o ServerAliveInterval=30 "$SSH_USER@$HOST" "cd '$DIR' && ./update.sh"
+      - if: always()
+        run: rm -f ~/.ssh/key

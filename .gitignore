@@ -13,6 +13,7 @@ mysql-password.ps1
 # Database dumps and archives
 *.dump
 *.sql.gz
+*.sql.gz.part
 *.zip
 *.tar
 
@@ -28,4 +29,4 @@ target/
 .vscode/
 .DS_Store
 Thumbs.db
-deploy/backups/
+/backups/

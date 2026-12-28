@@ -7,3 +7,4 @@ target/
 README.md
 local.properties
 .env
+.env.*

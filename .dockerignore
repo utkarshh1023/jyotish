@@ -1,0 +1,10 @@
+# Only what the website image needs. The API is built from backend/, which has its own list.
+**
+!frontend
+!nginx
+frontend/node_modules
+frontend/dist
+frontend/e2e
+**/.env
+**/.env.*
+**/*.log
